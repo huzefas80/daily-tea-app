@@ -135,12 +135,15 @@
 <div id="content">
 </div>
 
-<p class="note">Price per cup: Tea ₹12 · Coffee ₹13 · Boost ₹13 · Lemon Tea ₹12 · None ₹0<br>Entries save to data/entries.json in your private GitHub repository. Internet and a connection are required. Only the remembered connection is stored in this browser for up to 30 days; entries stay in GitHub. Clearing site data removes the saved connection, not your records. Download backups for an additional copy. Google Sheets is not synced.</p>
+<p class="note">Price per cup: Tea ₹12 · Coffee ₹13 · Boost ₹13 · Lemon Tea ₹12 · None ₹0<br>Entries save to data/entries.json in your private GitHub repository. Internet and a connection are required. Only the remembered connection is stored in this browser for up to 30 days; entries stay in GitHub. Clearing site data removes the saved connection, not your records. Weekly payment applies to all drink entries in that week. Changing a drink or quantity resets that day to Unpaid. Download backups for an additional copy. Google Sheets is not synced.</p>
 </main>
 <script>'use strict';
 const rates={'None':0,'Tea':12,'Coffee':13,'Boost':13,'Lemon Tea':12};
-const $=id=>document.getElementById(id);let state={version:1,entries:{}},baseline={},baselineQuantities={},sha=null,connected=false,busy=false,token='',owner='',repo='',branch='';
+const $=id=>document.getElementById(id);let state={version:1,entries:{}},baseline={},baselineQuantities={},baselinePayments={},sha=null,connected=false,busy=false,token='',owner='',repo='',branch='';
 function quantity(data,date){const drink=data.entries[date]||'None';return drink==='None'?0:(data.quantities?.[date]??1);}
+function payment(data,date){return quantity(data,date)>0?(data.payments?.[date]||'Unpaid'):'Unpaid';}
+function weekDates(month,start,end){const [y,m]=month.split('-').map(Number);const dates=[];for(let d=start;d<=end;d++){if(new Date(y,m-1,d).getDay()!==0)dates.push(month+'-'+String(d).padStart(2,'0'));}return dates;}
+function weekPayment(data,dates){const active=dates.filter(d=>quantity(data,d)>0);if(!active.length)return 'Empty';const values=new Set(active.map(d=>payment(data,d)));return values.size===1?[...values][0]:'Mixed';}
 function validate(x){
  if(!x||x.version!==1||!x.entries||typeof x.entries!=='object'||Array.isArray(x.entries))throw Error('Invalid backup');
  const quantities=x.quantities??{};if(typeof quantities!=='object'||quantities===null||Array.isArray(quantities))throw Error('Invalid quantities');
@@ -150,7 +153,8 @@ function validate(x){
   if(Object.hasOwn(quantities,date)){const n=quantities[date];if(!Number.isInteger(n)||n<0||n>999||(drink==='None'?n!==0:n<1))throw Error('Invalid quantity for '+date);}
  }
  for(const date of Object.keys(quantities))if(!Object.hasOwn(x.entries,date))throw Error('Quantity without a drink');
- return {...x,version:1,entries:{...x.entries},quantities:{...quantities}};
+ const payments=x.payments??{};if(!payments||typeof payments!=='object'||Array.isArray(payments))throw Error('Invalid payments');for(const [date,value] of Object.entries(payments))if(!Object.hasOwn(x.entries,date)||!['Paid','Unpaid'].includes(value))throw Error('Invalid payment status for '+date);
+ return {...x,version:1,entries:{...x.entries},quantities:{...quantities},payments:{...payments}};
 }
 function money(n){return new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:0}).format(n);}
 function localDate(){const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;}
@@ -163,8 +167,9 @@ function render(){const month=$('month').value;if(!/^\d{4}-\d{2}$/.test(month))r
 <select aria-label="Beverage for ${key}" data-date="${key}">${Object.keys(rates).map(name=>`<option ${drink===name?'selected':''}>${name}</option>`).join('')}</select>
 </td>
 <td><input class="quantity-input" type="number" inputmode="numeric" min="${drink==='None'?0:1}" max="999" step="1" value="${qty}" data-quantity-date="${key}" aria-label="Quantity for ${key}" ${drink==='None'?'disabled':''}></td>
+<td><select class="payment-select ${payment(state,key).toLowerCase()}" data-payment-date="${key}" aria-label="Payment for ${key}" ${qty===0?'disabled':''}>${qty===0?'<option value="Unpaid">—</option>':['Unpaid','Paid'].map(value=>`<option ${payment(state,key)===value?'selected':''}>${value}</option>`).join('')}</select></td>
 <td>${money(amount)}</td>
-</tr>`);}fragments.push(`<section class="week">
+</tr>`);}const dates=weekDates(month,start,end),weeklyStatus=weekPayment(state,dates);const paidTotal=dates.reduce((n,d)=>n+(payment(state,d)==='Paid'?rates[state.entries[d]||'None']*quantity(state,d):0),0);fragments.push(`<section class="week">
 <div class="weekhead">
 <h2>
 <span class="week-num">0${Math.ceil(start/7)}</span> Week ${Math.ceil(start/7)}</h2>
@@ -178,13 +183,15 @@ function render(){const month=$('month').value;if(!/^\d{4}-\d{2}$/.test(month))r
 <th class="person-col">Name</th>
 <th>Beverage</th>
 <th>Quantity</th>
+<th>Payment</th>
 <th>Amount</th>
 </tr>
 </thead>
 <tbody>${rows.join('')}</tbody>
 <tfoot>
 <tr>
-<td colspan="4">Weekly total</td>
+<td colspan="4">Weekly total <small class="payment-summary">Paid ${money(paidTotal)} · Unpaid ${money(sum-paidTotal)}</small></td>
+<td><select class="week-payment payment-select" data-week-start="${start}" data-week-end="${end}" data-week-month="${month}" aria-label="Payment for week ${Math.ceil(start/7)}" ${weeklyStatus==='Empty'?'disabled':''}><option value="" disabled ${['Mixed','Empty'].includes(weeklyStatus)?'selected':''}>${weeklyStatus==='Empty'?'No drinks':'Mixed'}</option>${['Unpaid','Paid'].map(value=>`<option ${weeklyStatus===value?'selected':''}>${value}</option>`).join('')}</select></td>
 <td>${money(sum)}</td>
 </tr>
 </tfoot>
@@ -220,7 +227,7 @@ function restoreConnection(){
 
 function notify(text){$('status').textContent=text;}
 function fail(e){notify('Not synced');$('notice').textContent=e.message||String(e);$('notice').style.display='block';}
-function controls(){document.querySelectorAll('#content select').forEach(x=>x.disabled=!connected||busy);document.querySelectorAll('#content input[data-quantity-date]').forEach(x=>x.disabled=!connected||busy||(state.entries[x.dataset.quantityDate]||'None')==='None');}
+function controls(){document.querySelectorAll('#content select').forEach(x=>x.disabled=!connected||busy);document.querySelectorAll('#content select[data-payment-date]').forEach(x=>x.disabled=!connected||busy||quantity(state,x.dataset.paymentDate)===0);document.querySelectorAll('#content select[data-week-start]').forEach(x=>x.disabled=!connected||busy||weekPayment(state,weekDates(x.dataset.weekMonth,Number(x.dataset.weekStart),Number(x.dataset.weekEnd)))==='Empty');document.querySelectorAll('#content input[data-quantity-date]').forEach(x=>x.disabled=!connected||busy||(state.entries[x.dataset.quantityDate]||'None')==='None');}
 function draw(){render();controls();}
 async function request(path,options={}){
  const r=await fetch('https://api.github.com'+path,{...options,headers:{Accept:'application/vnd.github+json',Authorization:'Bearer '+token,'X-GitHub-Api-Version':'2022-11-28',...(options.body?{'Content-Type':'application/json'}:{})},cache:'no-store'});
@@ -234,41 +241,48 @@ async function readRemote(){const f=await request(filePath()+'?ref='+encodeURICo
 async function connect(automatic=false){if(busy)return;busy=true;connected=false;controls();token=$('gh-token').value.trim();owner=$('gh-owner').value.trim();repo=$('gh-repo').value.trim();if(!token||!owner||!repo){busy=false;fail(Error('Enter owner, repository and token.'));return;}
  try{notify('Connecting…');const metadata=await request(root());if(metadata.private!==true)throw Error('Use a private data repository.');branch=metadata.default_branch;if(!branch)throw Error('Initialize your repository with a README first.');
  let remote;try{remote=await readRemote();}catch(e){if(e.status!==404)throw e;if(!confirm('No data/entries.json exists. Create an empty journal in this private repository?'))throw Error('Initialization cancelled.');const result=await request(filePath(),{method:'PUT',body:JSON.stringify({message:'Initialize Daily Pour journal',branch,content:encode({version:1,entries:{}})})});remote={state:{version:1,entries:{}},sha:result.content.sha};}
- state=remote.state;baseline={...state.entries};baselineQuantities={...state.quantities};sha=remote.sha;connected=true;$('gh-token').value='';$('notice').style.display='none';notify('Connected · private GitHub repository');rememberConnection(automatic===true);$('connection').open=false;
+ state=remote.state;baseline={...state.entries};baselineQuantities={...state.quantities};baselinePayments={...state.payments};sha=remote.sha;connected=true;$('gh-token').value='';$('notice').style.display='none';notify('Connected · private GitHub repository');rememberConnection(automatic===true);$('connection').open=false;
  }catch(e){if(e.status===401||e.status===403)forgetConnection();token='';$('gh-token').value='';$('connection').open=true;fail(e);}finally{busy=false;draw();}}
-async function sync(next,nextQuantities={...state.quantities}){
+async function sync(next,nextQuantities={...state.quantities},nextPayments={...state.payments}){
  if(!connected||busy)return;busy=true;controls();notify('Saving to GitHub…');
  try{
-  const draft=validate({version:1,entries:next,quantities:nextQuantities});
-  const remote=await readRemote();const merged={...remote.state.entries},quantities={...remote.state.quantities};
+  const draft=validate({version:1,entries:next,quantities:nextQuantities,payments:nextPayments});
+  const remote=await readRemote();const merged={...remote.state.entries},quantities={...remote.state.quantities},payments={...remote.state.payments};
   for(const [date,drink] of Object.entries(draft.entries)){
    const newQty=quantity(draft,date),baseQty=quantity({entries:baseline,quantities:baselineQuantities},date);
-   if(drink===(baseline[date]||'None')&&newQty===baseQty)continue;
-   if((remote.state.entries[date]||'None')!==(baseline[date]||'None')||quantity(remote.state,date)!==baseQty)throw Error('Entry changed on another device: '+date+'. Reload GitHub before editing.');
-   merged[date]=drink;quantities[date]=newQty;
+   const newPayment=payment(draft,date),basePayment=payment({entries:baseline,quantities:baselineQuantities,payments:baselinePayments},date);
+   if(drink===(baseline[date]||'None')&&newQty===baseQty&&newPayment===basePayment)continue;
+   if((remote.state.entries[date]||'None')!==(baseline[date]||'None')||quantity(remote.state,date)!==baseQty||payment(remote.state,date)!==basePayment)throw Error('Entry changed on another device: '+date+'. Reload GitHub before editing.');
+   merged[date]=drink;quantities[date]=newQty;payments[date]=newPayment;
   }
-  const data=validate({...remote.state,version:1,entries:merged,quantities});
-  const result=await request(filePath(),{method:'PUT',body:JSON.stringify({message:'Update beverage journal and quantities',branch,sha:remote.sha,content:encode(data)})});
-  state=data;baseline={...data.entries};baselineQuantities={...data.quantities};sha=result.content.sha;$('notice').style.display='none';notify('Saved to GitHub');
+  const data=validate({...remote.state,version:1,entries:merged,quantities,payments});
+  const result=await request(filePath(),{method:'PUT',body:JSON.stringify({message:'Update beverages, quantities and payment status',branch,sha:remote.sha,content:encode(data)})});
+  state=data;baseline={...data.entries};baselineQuantities={...data.quantities};baselinePayments={...data.payments};sha=result.content.sha;$('notice').style.display='none';notify('Saved to GitHub');
  }catch(e){fail(e);}finally{busy=false;draw();}
 }
 $('connect').onclick=()=>connect(false);$('remember-connection').onchange=()=>{if(!$('remember-connection').checked)forgetConnection();};
-$('disconnect').onclick=()=>{if(busy)return;forgetConnection();token='';sha=null;connected=false;state={version:1,entries:{}};baseline={};baselineQuantities={};$('gh-token').value='';$('connection').open=true;notify('Disconnected');draw();};
+$('disconnect').onclick=()=>{if(busy)return;forgetConnection();token='';sha=null;connected=false;state={version:1,entries:{}};baseline={};baselineQuantities={};baselinePayments={};$('gh-token').value='';$('connection').open=true;notify('Disconnected');draw();};
 $('content').addEventListener('change',e=>{
- const drinkSelect=e.target.matches('select[data-date]'),quantityInput=e.target.matches('input[data-quantity-date]');
- if(!drinkSelect&&!quantityInput)return;
- const date=drinkSelect?e.target.dataset.date:e.target.dataset.quantityDate;
- const next={...state.entries},quantities={...state.quantities};
- if(drinkSelect){next[date]=e.target.value;quantities[date]=next[date]==='None'?0:Math.max(1,quantity(state,date));}
- else {const n=Number(e.target.value);if(e.target.value===''||!Number.isInteger(n)||n<1||n>999){fail(Error('Enter a whole number from 1 to 999. Choose None for no drink.'));draw();return;}quantities[date]=n;}
- sync(next,quantities);
+ const t=e.target;if(!connected||busy){draw();return;}
+ const next={...state.entries},quantities={...state.quantities},payments={...state.payments};
+ if(t.matches('select[data-week-start]')){
+  if(!['Paid','Unpaid'].includes(t.value))return;
+  for(const date of weekDates(t.dataset.weekMonth,Number(t.dataset.weekStart),Number(t.dataset.weekEnd)))if(quantity(state,date)>0)payments[date]=t.value;
+ }else if(t.matches('select[data-payment-date]')){
+  const date=t.dataset.paymentDate;if(quantity(state,date)===0)return;payments[date]=t.value;
+ }else if(t.matches('select[data-date]')){
+  const date=t.dataset.date;next[date]=t.value;quantities[date]=next[date]==='None'?0:Math.max(1,quantity(state,date));payments[date]='Unpaid';
+ }else if(t.matches('input[data-quantity-date]')){
+  const date=t.dataset.quantityDate,n=Number(t.value);if(t.value===''||!Number.isInteger(n)||n<1||n>999){fail(Error('Enter a whole number from 1 to 999. Choose None for no drink.'));draw();return;}quantities[date]=n;if(n!==quantity(state,date))payments[date]='Unpaid';
+ }else return;
+ sync(next,quantities,payments);
 });
-$('save').onclick=async()=>{if(!connected){$('connection').open=true;return;}if(busy)return;busy=true;controls();try{const remote=await readRemote();state=remote.state;baseline={...state.entries};baselineQuantities={...state.quantities};sha=remote.sha;notify('Reloaded from GitHub');$('notice').style.display='none';}catch(e){fail(e);}finally{busy=false;draw();}};
+$('save').onclick=async()=>{if(!connected){$('connection').open=true;return;}if(busy)return;busy=true;controls();try{const remote=await readRemote();state=remote.state;baseline={...state.entries};baselineQuantities={...state.quantities};baselinePayments={...state.payments};sha=remote.sha;notify('Reloaded from GitHub');$('notice').style.display='none';}catch(e){fail(e);}finally{busy=false;draw();}};
 $('month').onchange=draw;$('today').onclick=()=>{$('month').value=localDate().slice(0,7);draw();document.getElementById('day-'+localDate())?.scrollIntoView({behavior:'smooth',block:'center'});};
 $('backup').onclick=()=>{if(!connected||busy){fail(Error('Connect first to download a GitHub backup.'));return;}download('daily-pour-backup-'+localDate()+'.json',JSON.stringify(state,null,2),'application/json');};
 $('restore').onclick=()=>{if(!connected){$('connection').open=true;return;}$('file').click();};
-$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const imported=validate(JSON.parse(await f.text()));if(confirm('Import this backup into your private repository? Matching dates will use backup values.'))await sync({...state.entries,...imported.entries},{...state.quantities,...Object.fromEntries(Object.keys(imported.entries).map(date=>[date,quantity(imported,date)]))});}catch(err){fail(err);}finally{e.target.value='';}};
-$('csv').onclick=()=>{if(!connected||busy){fail(Error('Connect first to export your records.'));return;}const month=$('month').value,[y,m]=month.split('-').map(Number),days=new Date(y,m,0).getDate(),rows=['Date,Name,Beverage,Quantity,Unit price,Amount,Week'];for(let d=1;d<=days;d++){if(new Date(y,m-1,d).getDay()===0)continue;const date=month+'-'+String(d).padStart(2,'0'),drink=state.entries[date]||'None';rows.push(`${date},Huzefa Singapore,${drink},${quantity(state,date)},${rates[drink]},${rates[drink]*quantity(state,date)},${Math.ceil(d/7)}`);}download('beverages-'+month+'.csv',rows.join('\r\n'),'text/csv');};$('print').onclick=()=>window.print();draw();restoreConnection();
+$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const imported=validate(JSON.parse(await f.text()));if(confirm('Import this backup into your private repository? Matching dates will use backup values.'))await sync({...state.entries,...imported.entries},{...state.quantities,...Object.fromEntries(Object.keys(imported.entries).map(date=>[date,quantity(imported,date)]))},{...state.payments,...imported.payments});}catch(err){fail(err);}finally{e.target.value='';}};
+$('csv').onclick=()=>{if(!connected||busy){fail(Error('Connect first to export your records.'));return;}const month=$('month').value,[y,m]=month.split('-').map(Number),days=new Date(y,m,0).getDate(),rows=['Date,Name,Beverage,Quantity,Unit price,Amount,Payment,Week'];for(let d=1;d<=days;d++){if(new Date(y,m-1,d).getDay()===0)continue;const date=month+'-'+String(d).padStart(2,'0'),drink=state.entries[date]||'None';rows.push(`${date},Huzefa Singapore,${drink},${quantity(state,date)},${rates[drink]},${rates[drink]*quantity(state,date)},${drink==='None'?'':payment(state,date)},${Math.ceil(d/7)}`);}download('beverages-'+month+'.csv',rows.join('\r\n'),'text/csv');};$('print').onclick=()=>window.print();draw();restoreConnection();
 </script>
 <style>@media print{header .status,.toolbar,footer,.note,#notice{display:none!important}body{background:white}main{padding:0}h1{font-size:28px;margin:15px 0}.week{break-inside:avoid}.stats{margin:12px 0}td,th{padding:6px 12px}select{border:0;appearance:none}p{margin:5px 0}}</style>
 <style>
@@ -277,6 +291,7 @@ $('csv').onclick=()=>{if(!connected||busy){fail(Error('Connect first to export y
 @media print{.hero-art,.tools,.eyebrow,.art-label{display:none}.hero{display:block}h1{font-size:32px}.stat{padding:12px}.week{box-shadow:none}.person-col{display:table-cell}.hero{padding:10px 0}.weekhead{padding:8px 12px}td,th{padding:5px 12px}.stat-icon{display:none}}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
 </style>
-<style>.quantity-input{width:75px;padding:8px;text-align:center;font-variant-numeric:tabular-nums}input:disabled{opacity:.5}table{min-width:620px}@media(max-width:650px){table{min-width:470px}.quantity-input{width:60px}tfoot td[colspan]{text-align:left}}@media print{.quantity-input{border:0;width:45px;padding:0}}</style></html>
+<style>.quantity-input{width:75px;padding:8px;text-align:center;font-variant-numeric:tabular-nums}input:disabled{opacity:.5}table{min-width:620px}@media(max-width:650px){table{min-width:470px}.quantity-input{width:60px}tfoot td[colspan]{text-align:left}}@media print{.quantity-input{border:0;width:45px;padding:0}}</style><style>td .payment-select{width:105px;font-size:11px;padding:8px}.payment-select.paid{color:#2d6942;background:#edf7e9}.payment-select.unpaid{color:#9c6422;background:#fff8e9}.payment-summary{display:block;margin-top:5px;font-size:10px;font-weight:400}.week-payment{font-weight:600}table{min-width:760px}th,td{padding-left:16px;padding-right:16px}@media(max-width:650px){table{min-width:650px}tfoot td[colspan]{padding-right:6px}}@media print{table{min-width:0}td .payment-select{width:auto;padding:0}}</style></html>
+
 
 
